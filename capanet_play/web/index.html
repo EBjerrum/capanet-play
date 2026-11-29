@@ -31,18 +31,27 @@
   .wrap { max-width: 1040px; margin: 0 auto; }
   header { margin-bottom: 22px; max-width: 640px; }
   .wordmark {
-    font-size: 12px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase;
-    color: var(--accent); margin-bottom: 10px;
+    margin: 0 0 12px; display: flex; align-items: baseline; gap: .26em;
+    font-weight: 700; line-height: 1.1;
   }
-  .quote { margin: 0 0 10px; }
+  /* The squarish treatment: the body's own sans, set uppercase and letterspaced. No
+     font stack to gamble on -- `cursive` resolves to Comic Sans MS on this machine, and
+     any script face is a bet on what the player happens to have installed. Italics are
+     available everywhere and cannot misfire. */
+  .wordmark .mark {
+    font-size: 34px; letter-spacing: .1em; text-transform: uppercase;
+  }
+  .wordmark .play {
+    font-size: 27px; font-style: italic; font-weight: 500; letter-spacing: 0;
+    color: var(--accent);
+  }
+  .quote { margin: 0 0 12px; }
   .quote p {
-    margin: 0; font-size: 21px; line-height: 1.35; letter-spacing: -0.01em;
+    margin: 0; font-size: 19px; line-height: 1.35; letter-spacing: -0.01em;
     font-style: italic; text-wrap: balance;
   }
   .quote cite { display: block; margin-top: 5px; font-size: 13px; font-style: normal;
                 color: var(--muted); }
-  .premise { margin: 0 0 12px; font-size: 13.5px; color: var(--muted); max-width: 54ch; }
-  .premise em { font-style: italic; }
   .spec {
     font-size: 12.5px; font-weight: 600; letter-spacing: .02em;
     display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline;
@@ -125,16 +134,11 @@
 <body>
 <div class="wrap">
   <header>
-    <div class="wordmark">CapaNet</div>
+    <h1 class="wordmark"><span class="mark">CapaNet</span><em class="play">&ndash; play</em></h1>
     <blockquote class="quote">
       <p>&ldquo;I see only one move ahead, but it is always the correct one.&rdquo;</p>
       <cite>&mdash; attributed to Jos&eacute; Ra&uacute;l Capablanca</cite>
     </blockquote>
-    <p class="premise">
-      Probably not his own words &mdash; the line is more likely something said
-      <em>about</em> him. Either way it is the premise this engine is built on, and the
-      reason for its name.
-    </p>
     <div class="spec" id="spec"></div>
   </header>
 

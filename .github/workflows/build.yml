@@ -1,0 +1,76 @@
+name: build
+
+# A standalone executable must be built on the operating system it targets -- there is no
+# cross-compilation for PyInstaller. So the matrix *is* the shipping mechanism.
+#
+# Linux is what ships first. The Windows job is here from the start rather than added
+# later, because the cost of discovering a platform assumption is far lower now, while
+# there are two dependencies and 700 lines, than after the app has grown. It is allowed
+# to fail without failing the run until it has been seen to pass once.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[build]" pytest ruff
+      - run: ruff check .
+      # The golden-vector check runs here and again at app startup. Here it catches a
+      # broken commit; there it catches a bundle and an app built from different ones,
+      # which this job -- building both at once -- cannot see.
+      - run: pytest -q
+
+  bundle:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: capanet-play-linux-x86_64
+            experimental: false
+          - os: windows-latest
+            artifact: capanet-play-windows-x86_64
+            experimental: true
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[build]"
+      - run: pyinstaller packaging/capanet-play.spec
+
+      # Run the executable and make it prove it works, rather than trusting that a build
+      # which produced a file produced a working one. --no-browser keeps it headless; the
+      # self-check runs before the URL is printed, so seeing the URL means it passed.
+      - name: smoke test the executable
+        shell: bash
+        run: |
+          BIN=dist/capanet-play
+          [ -f "$BIN.exe" ] && BIN="$BIN.exe"
+          "$BIN" --no-browser --port 8123 > out.log 2>&1 &
+          PID=$!
+          for _ in $(seq 1 30); do
+            grep -q "running at" out.log && break
+            sleep 1
+          done
+          cat out.log
+          grep -q "running at" out.log || { echo "executable did not start"; exit 1; }
+          kill $PID 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/capanet-play*
+          if-no-files-found: error

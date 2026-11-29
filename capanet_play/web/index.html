@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CapaNet</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fffefb; --ink: #1c1b19; --muted: #6b6762;
+    --line: #e2ded6; --light: #efe6d4; --dark: #b6895b;
+    --sel: #f2d27a; --dest: #9fc08a; --last: #e9dfa0; --accent: #3f6d4e;
+    --board: min(78vmin, 560px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #17181a; --panel: #1f2123; --ink: #ecebe8; --muted: #9b9793;
+      --line: #32353a; --light: #7d7569; --dark: #4b4339;
+      --sel: #8a7430; --dest: #46633b; --last: #5c5631; --accent: #7fb891;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #17181a; --panel: #1f2123; --ink: #ecebe8; --muted: #9b9793;
+    --line: #32353a; --light: #7d7569; --dark: #4b4339;
+    --sel: #8a7430; --dest: #46633b; --last: #5c5631; --accent: #7fb891;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px 16px 48px; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; }
+  header { margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0 0 2px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .cols { display: flex; gap: 22px; align-items: flex-start; flex-wrap: wrap; }
+  .boardcol { flex: 0 0 auto; }
+  .side { flex: 1 1 300px; min-width: 280px; display: flex; flex-direction: column; gap: 14px; }
+
+  .board {
+    width: var(--board); height: var(--board);
+    display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
+    border: 1px solid var(--line); border-radius: 6px; overflow: hidden;
+    box-shadow: 0 1px 3px rgba(0,0,0,.14); touch-action: manipulation;
+  }
+  .sq { position: relative; display: grid; place-items: center; cursor: pointer; }
+  .sq.l { background: var(--light); } .sq.d { background: var(--dark); }
+  .sq.sel::after, .sq.last::after {
+    content: ""; position: absolute; inset: 0; background: var(--sel); opacity: .55;
+  }
+  .sq.last::after { background: var(--last); opacity: .5; }
+  .sq svg { width: 88%; height: 88%; position: relative; z-index: 2; pointer-events: none; }
+  .dot {
+    position: absolute; z-index: 1; width: 26%; height: 26%; border-radius: 50%;
+    background: var(--dest); opacity: .8;
+  }
+  .sq.occupied .dot { width: 100%; height: 100%; border-radius: 0; opacity: .38; }
+  .coord { position: absolute; z-index: 3; font-size: 10px; color: var(--muted); opacity:.9; }
+  .coord.f { bottom: 1px; right: 3px; } .coord.r { top: 1px; left: 3px; }
+  .sq.check::before {
+    content: ""; position: absolute; inset: 0; z-index: 1;
+    background: radial-gradient(circle, rgba(200,40,40,.85) 0%, rgba(200,40,40,0) 72%);
+  }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em;
+             color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .status { font-weight: 600; }
+  .status.over { color: var(--accent); }
+
+  .rank { display: flex; flex-direction: column; gap: 5px; }
+  .row { display: grid; grid-template-columns: 54px 1fr 50px; gap: 8px; align-items: center;
+         font-variant-numeric: tabular-nums; }
+  .row .mv { font-weight: 600; font-size: 13px; }
+  .row .bar { height: 9px; background: var(--line); border-radius: 5px; overflow: hidden; }
+  .row .bar > i { display: block; height: 100%; background: var(--accent); }
+  .row .pc { text-align: right; font-size: 12px; color: var(--muted); }
+  .row.played .mv { color: var(--accent); }
+
+  label.preset { display: block; padding: 8px 10px; border: 1px solid var(--line);
+                 border-radius: 6px; margin-bottom: 7px; cursor: pointer; }
+  label.preset.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  label.preset .nm { font-weight: 600; text-transform: capitalize; }
+  label.preset .kn { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  label.preset .bl { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+  label.preset input { margin-right: 7px; }
+
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  button {
+    font: inherit; font-size: 13px; padding: 7px 12px; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .moves { font-size: 13px; font-variant-numeric: tabular-nums; max-height: 150px;
+           overflow-y: auto; line-height: 1.7; }
+  .moves b { color: var(--muted); font-weight: 500; margin-right: 3px; }
+  .moves span { margin-right: 9px; }
+  .foot { margin-top: 16px; color: var(--muted); font-size: 12px; }
+  .foot code { font-size: 11.5px; }
+  dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+           color: var(--ink); padding: 16px; }
+  dialog .btns { margin-top: 10px; }
+  @media (max-width: 720px) { :root { --board: calc(100vw - 32px); } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>CapaNet</h1>
+    <div class="sub" id="sub"></div>
+  </header>
+
+  <div class="cols">
+    <div class="boardcol">
+      <div class="board" id="board" role="grid" aria-label="chess board"></div>
+      <div class="btns" style="margin-top:12px">
+        <button class="primary" id="newWhite">New game as White</button>
+        <button id="newBlack">as Black</button>
+        <button id="undo">Undo</button>
+        <button id="flip">Flip</button>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="card">
+        <h2>Status</h2>
+        <div class="status" id="status">&nbsp;</div>
+      </div>
+
+      <div class="card">
+        <h2>What CapaNet saw</h2>
+        <div class="rank" id="rank"></div>
+        <div class="sub" id="rankNote" style="margin-top:9px"></div>
+      </div>
+
+      <div class="card">
+        <h2>Style</h2>
+        <div id="presets"></div>
+      </div>
+
+      <div class="card">
+        <h2>Moves</h2>
+        <div class="moves" id="moves"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot" id="foot"></div>
+</div>
+
+<dialog id="promo">
+  <div><strong>Promote to</strong></div>
+  <div class="btns" id="promoBtns"></div>
+</dialog>
+
+<script>
+const TOKEN = "__TOKEN__";
+const PIECES = __PIECES__;
+const INFO = __INFO__;
+const PRESETS = __PRESETS__;
+
+const FILES = "abcdefgh";
+const NAMES = {p:"pawn", n:"knight", b:"bishop", r:"rook", q:"queen", k:"king"};
+
+let state = null;
+let selected = null;
+let flipped = false;
+let busy = false;
+
+function api(path, body) {
+  const opts = {
+    method: body === undefined ? "GET" : "POST",
+    headers: {"X-CapaNet-Token": TOKEN, "Content-Type": "application/json"},
+  };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  return fetch(path, opts).then(async (r) => {
+    const data = await r.json().catch(() => ({error: "bad response"}));
+    if (!r.ok && !data.fen) throw new Error(data.error || r.statusText);
+    return data;
+  });
+}
+
+// --- board ---------------------------------------------------------------------------
+
+function parseFen(fen) {
+  const rows = fen.split(" ")[0].split("/");
+  const out = {};
+  rows.forEach((row, i) => {
+    let file = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) { file += Number(ch); continue; }
+      out[FILES[file] + (8 - i)] = ch;
+      file += 1;
+    }
+  });
+  return out;
+}
+
+function pieceSvg(ch) {
+  const colour = ch === ch.toUpperCase() ? "white" : "black";
+  const inner = PIECES[ch];
+  return `<svg viewBox="0 0 45 45" aria-label="${colour} ${NAMES[ch.toLowerCase()]}">${inner}</svg>`;
+}
+
+function kingSquare(pieces, white) {
+  const want = white ? "K" : "k";
+  return Object.keys(pieces).find((sq) => pieces[sq] === want);
+}
+
+function render() {
+  if (!state) return;
+  const pieces = parseFen(state.fen);
+  const board = document.getElementById("board");
+  const ranks = flipped ? [1,2,3,4,5,6,7,8] : [8,7,6,5,4,3,2,1];
+  const files = flipped ? [7,6,5,4,3,2,1,0] : [0,1,2,3,4,5,6,7];
+
+  const last = state.history.length ? state.history[state.history.length - 1] : null;
+  const lastFrom = last ? last.slice(0, 2) : null;
+  const lastTo = last ? last.slice(2, 4) : null;
+  const dests = selected
+    ? state.legal.filter((m) => m.startsWith(selected)).map((m) => m.slice(2, 4))
+    : [];
+  const checkSq = state.check && !state.over
+    ? kingSquare(pieces, state.turn === "white") : null;
+
+  const cells = [];
+  for (const rank of ranks) {
+    for (const f of files) {
+      const sq = FILES[f] + rank;
+      const dark = (f + rank) % 2 === 0;
+      const cls = ["sq", dark ? "d" : "l"];
+      if (sq === selected) cls.push("sel");
+      if (sq === lastFrom || sq === lastTo) cls.push("last");
+      if (sq === checkSq) cls.push("check");
+      if (pieces[sq]) cls.push("occupied");
+      const dot = dests.includes(sq) ? '<span class="dot"></span>' : "";
+      const coords =
+        (rank === (flipped ? 8 : 1) ? `<span class="coord f">${FILES[f]}</span>` : "") +
+        (f === (flipped ? 7 : 0) ? `<span class="coord r">${rank}</span>` : "");
+      cells.push(
+        `<div class="${cls.join(" ")}" data-sq="${sq}" role="gridcell">` +
+        `${dot}${coords}${pieces[sq] ? pieceSvg(pieces[sq]) : ""}</div>`
+      );
+    }
+  }
+  board.innerHTML = cells.join("");
+  renderStatus();
+  renderRanking();
+  renderMoves();
+}
+
+function renderStatus() {
+  const el = document.getElementById("status");
+  el.classList.toggle("over", !!state.over);
+  if (state.over) {
+    const how = (state.termination || "").replace(/_/g, " ");
+    const who = state.result === "1-0" ? "White wins"
+      : state.result === "0-1" ? "Black wins" : "Draw";
+    el.textContent = `${who} — ${how} (${state.result})`;
+    return;
+  }
+  const side = state.turn === "white" ? "White" : "Black";
+  const mine = state.humanToMove ? "your move" : "CapaNet is thinking";
+  el.textContent = `${side} to play — ${mine}${state.check ? " — check" : ""}`;
+}
+
+function renderRanking() {
+  const el = document.getElementById("rank");
+  const note = document.getElementById("rankNote");
+  if (!state.ranking.length) {
+    el.innerHTML = "";
+    note.textContent = "Make a move and CapaNet's ranking of its own options appears here.";
+    return;
+  }
+  const played = state.history.length ? state.history[state.history.length - 1] : null;
+  const top = state.ranking[0].p || 1;
+  el.innerHTML = state.ranking.map((r) => {
+    const pct = (100 * r.p / top).toFixed(1);
+    const mark = r.uci === played ? " played" : "";
+    return `<div class="row${mark}"><span class="mv">${r.uci}</span>` +
+      `<span class="bar"><i style="width:${pct}%"></i></span>` +
+      `<span class="pc">${(100 * r.p).toFixed(1)}%</span></div>`;
+  }).join("");
+  note.textContent = "Its own probabilities for the position it just moved from. " +
+    "Bars are relative to its top choice; the highlighted move is the one it played.";
+}
+
+function renderMoves() {
+  const el = document.getElementById("moves");
+  const san = state.sanHistory;
+  const parts = [];
+  for (let i = 0; i < san.length; i += 2) {
+    parts.push(`<span><b>${i / 2 + 1}.</b>${san[i]}${san[i + 1] ? " " + san[i + 1] : ""}</span>`);
+  }
+  el.innerHTML = parts.join("") || '<span class="sub">No moves yet.</span>';
+  el.scrollTop = el.scrollHeight;
+}
+
+// --- interaction ---------------------------------------------------------------------
+
+function needsPromotion(uci) {
+  return state.legal.includes(uci + "q") && !state.legal.includes(uci);
+}
+
+async function attempt(uci) {
+  busy = true;
+  selected = null;
+  render();
+  try {
+    state = await api("/move", {uci});
+  } catch (err) {
+    document.getElementById("status").textContent = String(err.message || err);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+function askPromotion(base) {
+  const dlg = document.getElementById("promo");
+  const btns = document.getElementById("promoBtns");
+  btns.innerHTML = ["q", "r", "b", "n"]
+    .map((p) => `<button data-p="${p}">${NAMES[p]}</button>`).join("");
+  btns.querySelectorAll("button").forEach((b) => {
+    b.onclick = () => { dlg.close(); attempt(base + b.dataset.p); };
+  });
+  dlg.showModal();
+}
+
+document.getElementById("board").addEventListener("click", (ev) => {
+  if (busy || !state || state.over || !state.humanToMove) return;
+  const cell = ev.target.closest(".sq");
+  if (!cell) return;
+  const sq = cell.dataset.sq;
+
+  if (selected) {
+    const base = selected + sq;
+    if (needsPromotion(base)) { askPromotion(base); return; }
+    if (state.legal.includes(base)) { attempt(base); return; }
+  }
+  // Select only a square that has a move of its own, so clicking empty space clears.
+  selected = state.legal.some((m) => m.startsWith(sq)) ? sq : null;
+  render();
+});
+
+function renderPresets() {
+  const el = document.getElementById("presets");
+  el.innerHTML = PRESETS.map((p) => `
+    <label class="preset${p.name === (state && state.preset) ? " on" : ""}">
+      <input type="radio" name="preset" value="${p.name}"
+             ${p.name === (state && state.preset) ? "checked" : ""}>
+      <span class="nm">${p.name}</span>
+      <span class="kn">top-${p.topK}, T ${p.temperature}</span>
+      <div class="bl">${p.blurb}</div>
+    </label>`).join("");
+  el.querySelectorAll("input").forEach((input) => {
+    input.onchange = async () => {
+      state = await api("/preset", {preset: input.value});
+      renderPresets();
+      render();
+    };
+  });
+}
+
+document.getElementById("newWhite").onclick = async () => {
+  state = await api("/new", {humanIsWhite: true, preset: state.preset});
+  flipped = false; selected = null; renderPresets(); render();
+};
+document.getElementById("newBlack").onclick = async () => {
+  state = await api("/new", {humanIsWhite: false, preset: state.preset});
+  flipped = true; selected = null; renderPresets(); render();
+};
+document.getElementById("undo").onclick = async () => {
+  state = await api("/undo", {}); selected = null; render();
+};
+document.getElementById("flip").onclick = () => { flipped = !flipped; render(); };
+
+document.getElementById("sub").textContent =
+  `${INFO.params.toLocaleString()} parameters, no search — it scores every legal move once and plays one.`;
+document.getElementById("foot").innerHTML =
+  `model <code>${INFO.model}</code> · weights <code>${INFO.weights}</code> · ` +
+  `built from chessnet <code>${INFO.sourceCommit}</code> · ` +
+  (INFO.verified
+    ? `self-check passed on ${INFO.verified} positions`
+    : `<strong>self-check skipped</strong>`);
+
+api("/state").then((s) => { state = s; renderPresets(); render(); });
+</script>
+</body>
+</html>

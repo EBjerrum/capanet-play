@@ -40,10 +40,14 @@
      available everywhere and cannot misfire. */
   .wordmark .mark {
     font-size: 34px; letter-spacing: .1em; text-transform: uppercase;
+    color: var(--accent);
   }
+  /* `--ink` rather than a literal white: it is white in dark mode, which is where the
+     title was designed, and stays readable in light mode instead of disappearing into
+     the background. */
   .wordmark .play {
     font-size: 27px; font-style: italic; font-weight: 500; letter-spacing: 0;
-    color: var(--accent);
+    color: var(--ink);
   }
   .quote { margin: 0 0 12px; }
   .quote p {

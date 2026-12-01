@@ -334,3 +334,63 @@ def test_a_transformer_stack_bundle_is_refused(net):
     meta["arch"]["attn_blocks"] = 3
     with pytest.raises(ValueError, match="SquareTransformer"):
         CapaNet(net.w, meta)
+
+
+def test_varied_is_bounded_three_ways(net):
+    """The relative floor, the absolute floor and the cap must all bind.
+
+    Each one alone leaves a hole. `top_k` alone plays the nth move however bad it is. The
+    relative floor alone scales down with the top move, so in a near-flat position -- the
+    flattest here have p_max around 0.14 -- a 0.5x floor drops to 0.07 and was measured
+    admitting up to six moves the model rates as weak outright. The absolute floor alone
+    cannot collapse a peaked position to one move, because two distinct moves can both
+    clear 15%.
+    """
+    import chess
+
+    player = Player(net, seed=0)
+    varied = PRESETS_BY_NAME["varied"]
+    assert varied.min_p > 0.0 and varied.epsilon > 0.0 and varied.top_k > 1
+
+    legal = list(chess.Board().legal_moves)
+
+    # Peaked: the relative floor must collapse it, which the absolute floor cannot do.
+    peaked = list(zip(legal[:4], [0.60, 0.22, 0.10, 0.08], strict=True))
+    assert player.candidates(peaked, varied) == [peaked[0]]
+
+    # Flat: the absolute floor must bound it, which the relative floor cannot do. The
+    # relative floor here is 0.5 * 0.30 = 0.15 and would keep four moves; the absolute
+    # one keeps two.
+    flat = list(zip(legal[:5], [0.30, 0.25, 0.18, 0.15, 0.12], strict=True))
+    kept = player.candidates(flat, varied)
+    assert len(kept) == 2, kept
+    assert all(p >= varied.epsilon for _, p in kept)
+
+    # And where nothing at all clears the absolute floor, it is argmax -- not an empty
+    # set, and not a fallback to the relative floor.
+    very_flat = list(zip(legal[:5], [0.14, 0.13, 0.12, 0.11, 0.10], strict=True))
+    assert player.candidates(very_flat, varied) == [very_flat[0]]
+
+    # The cap must bind when both floors would admit more than three.
+    wide = list(zip(legal[:5], [0.30, 0.29, 0.28, 0.27, 0.26], strict=True))
+    assert len(player.candidates(wide, varied)) == varied.top_k
+
+
+def test_varied_never_considers_an_alternative_below_its_absolute_floor(net):
+    """Across real positions, the only move under epsilon may be the top move itself.
+
+    When p_max is below epsilon nothing clears it and the top move survives as the
+    fallback -- that is argmax, not a weak alternative, so it is the one allowed case.
+    """
+    import chess
+
+    player = Player(net, seed=0)
+    varied = PRESETS_BY_NAME["varied"]
+    board = chess.Board()
+    for _ in range(40):
+        if board.is_game_over():
+            break
+        ranked = player.rank(board)
+        for move, prob in player.candidates(ranked, varied):
+            assert prob >= varied.epsilon or move == ranked[0][0]
+        board.push(player.choose(board, varied)[0])

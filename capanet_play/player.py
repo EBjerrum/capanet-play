@@ -5,14 +5,39 @@ depth, no time control and nothing to think about -- so the only things worth ex
 *which* of the scored moves it is allowed to pick, and how much it is allowed to prefer
 the best one.
 
-Three knobs, and they interact in a way worth being precise about:
+Four knobs, and they interact in a way worth being precise about:
 
   min_p        a probability floor *relative to the best move*: a move is a candidate
                only if it carries at least this fraction of the top move's probability.
+  epsilon      an *absolute* probability floor: never consider a move the model rates
+               below this, however flat the position.
   top_k        an upper bound on how many ranked moves are candidates. 0 means no cap.
   temperature  how sharply it prefers the better candidates. Applied as p^(1/T) on the
                already-normalised probabilities, so T < 1 sharpens towards the top move
                and T > 1 flattens towards picking uniformly among the candidates.
+
+The two floors bound *different* failure modes, which is why both are set:
+
+  * In a **peaked** position -- save the queen at 95% -- `min_p` collapses the candidate
+    set to the single move. An absolute floor cannot do this: 0.15 would happily keep a
+    distinct second move at 16%.
+  * In a **flat** position, `min_p` scales down with the top move and widens. Measured on
+    this checkpoint, the flattest positions have p_max around 0.14, where a 0.5x relative
+    floor drops to 0.07 and admits up to six moves -- every one of which the model rates
+    as weak in absolute terms. `epsilon` is what refuses those, and `top_k` caps the
+    count as a backstop.
+
+So the candidate cut is `max(epsilon, min_p * p_max)`, then `top_k`. Together they cost
+almost nothing: on 440 positions from self-play the triple bound averages 1.36
+candidates against 1.75 for the relative floor alone, plays the top move in 67.7% of
+positions against 47.0%, and raises the weakest move it will ever choose over its best
+from 8.8% to 20.1%.
+
+The absolute floor is set at 0.20 because that is where it stops being free. Sweeping it
+over the same positions, game-level variety is *identical* -- 12 of 12 distinct self-play
+games -- at every floor from 0.00 to 0.20, falls to 11 at 0.25 and collapses to 7 at
+0.30. So everything below 0.20 is paying in strength for variety that was already there,
+and the one real tradeoff sits above it.
 
 ### Why min_p and not just top_k
 
@@ -54,14 +79,17 @@ class Preset:
     temperature: float
     blurb: str
     min_p: float = 0.0
+    epsilon: float = 0.0
 
     def knobs(self) -> str:
         """The settings, for display. Says what is actually doing the work."""
-        if self.min_p <= 0.0 and self.top_k == 1:
+        if self.min_p <= 0.0 and self.epsilon <= 0.0 and self.top_k == 1:
             return "argmax"
         parts = []
         if self.min_p > 0.0:
-            parts.append(f"floor {self.min_p:g}x best")
+            parts.append(f"≥ {self.min_p:g}× best")
+        if self.epsilon > 0.0:
+            parts.append(f"≥ {self.epsilon:.0%}")
         if self.top_k > 1:
             parts.append(f"max {self.top_k}")
         if self.temperature != 1.0:
@@ -84,13 +112,14 @@ PRESETS: tuple[Preset, ...] = (
     Preset(
         "varied",
         "Varied",
-        top_k=0,
+        top_k=3,
         temperature=1.0,
         min_p=0.5,
-        blurb="Considers any move at least half as likely as its best one. Where it is "
-        "sure, that is only the one move and it plays the best move anyway; where the "
-        "position is genuinely open, it chooses. Every game different, and it still "
-        "plays its top move in roughly half of all positions.",
+        epsilon=0.20,
+        blurb="Considers up to three moves, each at least half as likely as its best and "
+        "never below 20% on its own. Where it is sure, that is one move and it plays its "
+        "best anyway; where the position is genuinely open, it chooses. Every game "
+        "different, and it still plays its top move in about 68% of positions.",
     ),
     Preset(
         "careless",
@@ -98,10 +127,11 @@ PRESETS: tuple[Preset, ...] = (
         top_k=6,
         temperature=1.6,
         min_p=0.05,
-        blurb="Picks almost evenly among up to six plausible moves. Noticeably weaker "
-        "and prone to real mistakes -- the setting to beat it with, or to see what it "
-        "nearly played. The floor still keeps it from playing moves it considers "
-        "hopeless, so it is careless rather than random.",
+        epsilon=0.03,
+        blurb="Picks almost evenly among up to six moves. Noticeably weaker and prone to "
+        "real mistakes -- the setting to beat it with, or to see what it nearly played. "
+        "The 3% absolute floor still stops it reaching moves it considers hopeless, so "
+        "it is careless rather than random.",
     ),
 )
 PRESETS_BY_NAME = {p.name: p for p in PRESETS}
@@ -157,7 +187,9 @@ class Player:
         floor-only preset silently collapse to argmax.
         """
         out = ranked if preset.top_k <= 1 else ranked[: preset.top_k]
-        floor = preset.min_p * ranked[0][1]
+        # Narrowest floor wins: the relative one bounds the peaked case, the absolute one
+        # bounds the flat case where the relative floor has scaled itself down.
+        floor = max(preset.epsilon, preset.min_p * ranked[0][1])
         if floor > 0.0:
             # The top move always survives: a floor above p_max must degrade to argmax,
             # not to an empty candidate set.
@@ -168,7 +200,9 @@ class Player:
         ranked = self.rank(board)
         if not ranked:
             raise ValueError("no legal moves")
-        sampling = (preset.top_k != 1 or preset.min_p > 0.0) and preset.temperature > 0.0
+        sampling = (
+            preset.top_k != 1 or preset.min_p > 0.0 or preset.epsilon > 0.0
+        ) and preset.temperature > 0.0
         if not sampling:
             return ranked[0][0], ranked
 

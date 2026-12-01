@@ -43,5 +43,5 @@ Three styles to play against:
 | **Careless** | Chooses loosely, including moves it isn't confident about. Noticeably weaker |
 
 
-It's around **1200** on its own internal rating test, so a club player will usually beat
+It's around **1250** on its own internal rating test, so a club player will usually beat
 it. More specifically:

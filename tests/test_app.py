@@ -76,25 +76,77 @@ def test_ranking_is_a_distribution_over_every_legal_move(player):
     assert all(a[1] >= b[1] for a, b in zip(ranked, ranked[1:], strict=False))
 
 
-def test_default_preset_is_deterministic(net):
+def test_best_preset_is_deterministic(net):
     """Two players, two seeds, same move: argmax must not depend on the RNG at all."""
     board = chess.Board()
-    a = Player(net, seed=1).choose(board, PRESETS_BY_NAME["default"])[0]
-    b = Player(net, seed=99).choose(board, PRESETS_BY_NAME["default"])[0]
+    a = Player(net, seed=1).choose(board, PRESETS_BY_NAME["best"])[0]
+    b = Player(net, seed=99).choose(board, PRESETS_BY_NAME["best"])[0]
     assert a == b
     assert a == Player(net, seed=1).rank(board)[0][0]
 
 
-def test_sampling_presets_stay_inside_their_top_k(net):
+def test_varied_never_plays_a_move_the_model_rates_far_below_its_best(net):
+    """The property `varied` exists for, and the one a top-k cannot provide.
+
+    A `top_k` of the same breadth will play the runner-up whatever its probability is, so
+    in a forced position it plays the junk. A relative floor cannot: every move it is
+    willing to consider carries at least half the best move's probability.
+    """
+    board = chess.Board()
+    player = Player(net, seed=3)
+    preset = PRESETS_BY_NAME["varied"]
+    ranked = player.rank(board)
+    for _, prob in player.candidates(ranked, preset):
+        assert prob >= preset.min_p * ranked[0][1]
+
+
+def test_varied_collapses_to_argmax_when_one_move_dominates(net):
+    """Where the model is sure, the floor must leave exactly one candidate."""
+    player = Player(net, seed=0)
+    preset = PRESETS_BY_NAME["varied"]
+    # A synthetic ranking: the real board rarely gives a 95/5 split, and the rule under
+    # test is arithmetic on the ranking, not a property of any one position.
+    board = chess.Board()
+    legal = list(board.legal_moves)[:4]
+    ranked = list(zip(legal, [0.95, 0.03, 0.01, 0.01], strict=True))
+    assert player.candidates(ranked, preset) == [ranked[0]]
+
+
+def test_a_floor_above_the_top_move_degrades_to_argmax_not_an_empty_set(net):
+    player = Player(net, seed=0)
+    board = chess.Board()
+    legal = list(board.legal_moves)[:3]
+    ranked = list(zip(legal, [0.4, 0.35, 0.25], strict=True))
+    from capanet_play.player import Preset
+
+    impossible = Preset("x", "x", top_k=0, temperature=1.0, blurb="", min_p=1.5)
+    assert player.candidates(ranked, impossible) == [ranked[0]]
+
+
+def test_sampling_presets_stay_inside_their_candidates(net):
     """`careless` should vary, but never reach outside the candidates it was given."""
     board = chess.Board()
     player = Player(net, seed=7)
     preset = PRESETS_BY_NAME["careless"]
-    allowed = {m.uci() for m, _ in player.rank(board)[: preset.top_k]}
+    ranked = player.rank(board)
+    allowed = {m.uci() for m, _ in player.candidates(ranked, preset)}
     picked = {player.choose(board, preset)[0].uci() for _ in range(40)}
     assert picked <= allowed
     # And it must actually sample, otherwise the preset does nothing.
     assert len(picked) > 1
+
+
+def test_careless_is_careless_but_not_random(net):
+    """It must reach well past the best move, and still refuse hopeless ones."""
+    board = chess.Board()
+    player = Player(net, seed=11)
+    careless = PRESETS_BY_NAME["careless"]
+    varied = PRESETS_BY_NAME["varied"]
+    ranked = player.rank(board)
+    assert len(player.candidates(ranked, careless)) > len(
+        player.candidates(ranked, varied)
+    ), "careless must be broader than varied"
+    assert len(player.candidates(ranked, careless)) <= careless.top_k
 
 
 def test_every_preset_plays_a_legal_move(net):
@@ -117,7 +169,7 @@ def test_a_position_with_one_legal_move_is_forced(net):
 def test_build_verifies_and_reports_what_it_loaded():
     game, info = build(seed=0)
     assert info["verified"] == 64
-    assert info["params"] == 169985
+    assert info["params"] == 1_168_002
     assert len(info["weights"]) == 12
     assert game.board == chess.Board()
 
@@ -225,3 +277,60 @@ def test_unknown_preset_is_refused(client):
     with pytest.raises(urllib.error.HTTPError) as excinfo:
         call("/preset", {"preset": "grandmaster"})
     assert excinfo.value.code == 400
+
+
+# --- the attention layers -------------------------------------------------------------
+# `verify_golden` already covers these: the reference logits come from a PyTorch model
+# that has them, so a port where `_attention` is never reached fails the golden check
+# outright. These two exist to say *which* thing broke when it does, because "worst delta
+# 3.7" names no component.
+
+
+def test_the_bundle_declares_where_its_attention_layers_go(net):
+    """Placement cannot be inferred from the weights, so it must be recorded."""
+    after = net.meta["arch"]["attention_after"]
+    assert after, "a v6-or-later bundle must say which blocks attention follows"
+    assert all(1 <= i <= net.n_blocks for i in after)
+    for i in after:
+        assert f"board_encoder.attention.{i}.qkv.weight" in net.w
+
+
+def test_the_attention_layers_actually_change_the_trunk_output(net):
+    """Zeroing the output projections must matter -- otherwise it is dead code.
+
+    This is the failure a port can have while still looking correct: features computed
+    and then discarded. It would read as a weak model, not as a bug.
+    """
+    import chess
+    import numpy as np
+
+    from capanet_play.featurise import FeatureConfig, featurise_position, move_indices
+
+    config = FeatureConfig(**net.meta["feature_config"])
+    planes, _, _, _ = featurise_position(chess.Board(), config, move_indices(config))
+
+    live = net.squares(planes).copy()
+    saved = {}
+    for i in net.meta["arch"]["attention_after"]:
+        key = f"board_encoder.attention.{i}.out.weight"
+        saved[key] = net.w[key].copy()
+        net.w[key] = np.zeros_like(net.w[key])
+    try:
+        muted = net.squares(planes)
+        assert not np.allclose(live, muted, atol=1e-6), "attention is not wired in"
+    finally:
+        net.w.update(saved)
+
+
+def test_a_transformer_stack_bundle_is_refused(net):
+    """Refuse rather than silently run a model missing half its trunk."""
+    import copy
+
+    import pytest
+
+    from capanet_play.net import CapaNet
+
+    meta = copy.deepcopy(net.meta)
+    meta["arch"]["attn_blocks"] = 3
+    with pytest.raises(ValueError, match="SquareTransformer"):
+        CapaNet(net.w, meta)

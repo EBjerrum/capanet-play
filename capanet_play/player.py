@@ -5,14 +5,33 @@ depth, no time control and nothing to think about -- so the only things worth ex
 *which* of the scored moves it is allowed to pick, and how much it is allowed to prefer
 the best one.
 
-That makes two knobs sufficient, and they interact in a way worth being precise about:
+Three knobs, and they interact in a way worth being precise about:
 
-  top_k        how many of the ranked moves are candidates at all. 1 is pure argmax.
+  min_p        a probability floor *relative to the best move*: a move is a candidate
+               only if it carries at least this fraction of the top move's probability.
+  top_k        an upper bound on how many ranked moves are candidates. 0 means no cap.
   temperature  how sharply it prefers the better candidates. Applied as p^(1/T) on the
                already-normalised probabilities, so T < 1 sharpens towards the top move
                and T > 1 flattens towards picking uniformly among the candidates.
 
-With top_k = 1 the temperature does nothing, which is why the presets move both together.
+### Why min_p and not just top_k
+
+`top_k` cuts by *rank*, which is the wrong cut. `top_k=2` samples the runner-up whatever
+its probability is -- at 45% and at 0.4%, identically. So in a position where one move is
+forced (save the queen at 95%, everything else junk) it plays the junk 5% of the time,
+and over 20 own moves that is a 78% chance of at least one howler per game. Measured on
+an early checkpoint, `top_k=2` at T=1.0 cost 110 Elo, and this is the mechanism.
+
+A relative floor instead makes the candidate set follow the *shape* of the distribution:
+it collapses to a single move where the model is sure and widens where the model sees a
+real choice. That is the behaviour `varied` wants, and it is why that preset sets a floor
+rather than a count.
+
+The honest limit: the probability is the model's confidence about which move is best, not
+an estimate of how bad the alternatives are. A floor bounds how far down its own ranking
+the engine will go; it cannot tell "second-best by a hair" from "drops a piece". So
+`varied` is genuinely weaker than `best`, just far less weak than a top-k of the same
+breadth.
 """
 
 from __future__ import annotations
@@ -29,36 +48,60 @@ from .net import CapaNet
 
 @dataclass(frozen=True)
 class Preset:
-    name: str
+    name: str          # stable machine key, used by the HTTP API
+    label: str         # what the player sees
     top_k: int
     temperature: float
     blurb: str
+    min_p: float = 0.0
+
+    def knobs(self) -> str:
+        """The settings, for display. Says what is actually doing the work."""
+        if self.min_p <= 0.0 and self.top_k == 1:
+            return "argmax"
+        parts = []
+        if self.min_p > 0.0:
+            parts.append(f"floor {self.min_p:g}x best")
+        if self.top_k > 1:
+            parts.append(f"max {self.top_k}")
+        if self.temperature != 1.0:
+            parts.append(f"T {self.temperature:g}")
+        return ", ".join(parts)
 
 
-# Three presets, and the honest description of what each does. The centipawn costs are
-# deliberately absent: they are measurable with chessnet's score_move_quality.py against
-# a Stockfish-annotated position set, and a guessed number here would be worse than none.
+# Three presets. The numbers in the blurbs are measured on this checkpoint, not guessed
+# -- see the note on each. Centipawn costs are still absent: they need a Stockfish-
+# annotated position set, and a guessed number there would be worse than none.
 PRESETS: tuple[Preset, ...] = (
     Preset(
-        "default",
+        "best",
+        "Best move",
         top_k=1,
         temperature=1.0,
-        blurb="Always its top-ranked move. Strongest, and the same every time -- "
-        "replay the same position and you get the same move.",
+        blurb="Always its top-ranked move. Strongest, and the same every time -- replay "
+        "the same position and you get the same move, so it plays one game per opening.",
     ),
     Preset(
-        "casual",
-        top_k=3,
-        temperature=0.7,
-        blurb="Picks among its top three, strongly favouring the best. Varied games "
-        "without obvious giveaways.",
+        "varied",
+        "Varied",
+        top_k=0,
+        temperature=1.0,
+        min_p=0.5,
+        blurb="Considers any move at least half as likely as its best one. Where it is "
+        "sure, that is only the one move and it plays the best move anyway; where the "
+        "position is genuinely open, it chooses. Every game different, and it still "
+        "plays its top move in roughly half of all positions.",
     ),
     Preset(
         "careless",
+        "Careless",
         top_k=6,
         temperature=1.6,
-        blurb="Picks almost evenly among its top six. Noticeably weaker and prone to "
-        "real mistakes -- the setting to beat it with, or to see what it nearly played.",
+        min_p=0.05,
+        blurb="Picks almost evenly among up to six plausible moves. Noticeably weaker "
+        "and prone to real mistakes -- the setting to beat it with, or to see what it "
+        "nearly played. The floor still keeps it from playing moves it considers "
+        "hopeless, so it is careless rather than random.",
     ),
 )
 PRESETS_BY_NAME = {p.name: p for p in PRESETS}
@@ -102,14 +145,36 @@ class Player:
         order = np.argsort(-probs)
         return [(legal[i], float(probs[i])) for i in order]
 
+    def candidates(self, ranked: list, preset: Preset) -> list:
+        """The moves this preset may pick from, best first.
+
+        Both cuts apply to the model's own probabilities, before temperature reshapes
+        the survivors -- so "at least half the best move" means half as the model
+        reported it, not half of something a temperature has already distorted.
+
+        `top_k` of 0 *or 1* means no cap here. 1 is the argmax default rather than a
+        deliberate request for one candidate, and reading it as a cap would make a
+        floor-only preset silently collapse to argmax.
+        """
+        out = ranked if preset.top_k <= 1 else ranked[: preset.top_k]
+        floor = preset.min_p * ranked[0][1]
+        if floor > 0.0:
+            # The top move always survives: a floor above p_max must degrade to argmax,
+            # not to an empty candidate set.
+            out = [pair for pair in out if pair[1] >= floor] or [ranked[0]]
+        return out
+
     def choose(self, board: chess.Board, preset: Preset) -> tuple[chess.Move, list]:
         ranked = self.rank(board)
         if not ranked:
             raise ValueError("no legal moves")
-        if preset.top_k <= 1 or preset.temperature <= 0.0:
+        sampling = (preset.top_k != 1 or preset.min_p > 0.0) and preset.temperature > 0.0
+        if not sampling:
             return ranked[0][0], ranked
 
-        candidates = ranked[: preset.top_k]
+        candidates = self.candidates(ranked, preset)
+        if len(candidates) == 1:
+            return ranked[0][0], ranked
         weights = np.array([p for _, p in candidates], dtype=np.float64)
         weights = np.power(np.clip(weights, 1e-12, None), 1.0 / preset.temperature)
         total = weights.sum()

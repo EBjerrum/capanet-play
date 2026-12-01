@@ -6,10 +6,12 @@ would make the download 2,400 times larger than the thing being downloaded, and 
 download that decides whether a casual player ever tries this.
 
 The network has no BatchNorm, no dropout at inference, and no dynamic control flow: it is
-convolutions, ReLU, concatenation, one residual add, and a small MLP. All of that is a
-dozen lines of numpy each. The only non-obvious part is the diagonal convolution, which
-shears the board so diagonals become columns -- pure indexing, and the comment on
-`_skew` explains it.
+convolutions, ReLU, concatenation, residual adds, two self-attention layers over the 64
+squares, and a small MLP. All of that is a dozen lines of numpy each. Two parts are not
+obvious: the diagonal convolution, which shears the board so diagonals become columns
+(pure indexing -- see `_skew`), and the attention layers, which are a LayerNorm, one
+fused QKV projection, a four-head softmax over 64 tokens, and a zero-initialised output
+projection back into the residual stream (see `_attention`).
 
 **This file is only trustworthy because it is checked.** `meta.json` carries 64 positions
 with the logits PyTorch produces for them, and `verify_golden` reproduces them. A
@@ -64,6 +66,29 @@ def _relu(x: np.ndarray) -> np.ndarray:
     return np.maximum(x, 0.0, out=x)
 
 
+def _layer_norm(x: np.ndarray, gamma: np.ndarray, beta: np.ndarray) -> np.ndarray:
+    """torch.nn.LayerNorm over the last axis. x [N, C] -> [N, C].
+
+    Normalises each *token* against its own mean and variance, not against the batch, so
+    one position at a time gives the same answer as a batch of 256 -- which is what makes
+    the golden check meaningful at all.
+
+    Biased variance and eps *inside* the sqrt, both matching PyTorch. eps outside, or the
+    unbiased (n-1) denominator, shifts every logit by a small amount -- the exact class of
+    error that reads as "the model is weak" rather than as a bug.
+    """
+    mean = x.mean(axis=-1, keepdims=True)
+    var = x.var(axis=-1, keepdims=True)  # biased, as torch does
+    return (x - mean) / np.sqrt(var + 1e-5) * gamma + beta
+
+
+def _softmax(x: np.ndarray) -> np.ndarray:
+    """Softmax over the last axis, max-subtracted so a large logit cannot overflow."""
+    shifted = x - x.max(axis=-1, keepdims=True)
+    e = np.exp(shifted)
+    return e / e.sum(axis=-1, keepdims=True)
+
+
 def _skew(x: np.ndarray, anti: bool) -> np.ndarray:
     """Shear [C, 8, 8] to [C, 8, 15] so that one diagonal direction becomes columns.
 
@@ -99,10 +124,39 @@ class CapaNet:
         self.shapes: list[str] = list(arch["shapes"])
         self.n_blocks: int = int(arch["n_blocks"])
         self.residual: bool = bool(arch["residual"])
+        # Which convolution blocks are followed by an attention layer, 1-indexed, and how
+        # the attention is shaped. Older bundles predate attention and carry neither key;
+        # an empty list is then exactly right, so `.get` rather than a version check.
+        self.attention_after: list[int] = [int(i) for i in arch.get("attention_after", [])]
+        self.attn_dim: int = int(arch.get("attn_dim", 64))
+        self.attn_heads: int = int(arch.get("attn_heads", 4))
         if arch["trunk"] != "chessception" or arch["head_type"] != "gather":
             raise ValueError(
                 f"this app implements the chessception/gather architecture; the bundle "
                 f"says {arch['trunk']}/{arch['head_type']}"
+            )
+        if self.attn_dim % self.attn_heads:
+            raise ValueError(
+                f"attn_dim {self.attn_dim} does not divide into {self.attn_heads} heads"
+            )
+        # Refuse rather than quietly skip. A bundle exported from a transformer-stack
+        # checkpoint has weights this file does not implement, and running it without the
+        # stack would produce a working app that plays a different, worse model -- the
+        # failure mode this whole file is written to avoid.
+        if int(arch.get("attn_blocks", 0)):
+            raise ValueError(
+                "this bundle carries a SquareTransformer stack "
+                f"(attn_blocks={arch['attn_blocks']}), which this app does not implement"
+            )
+        missing = [
+            f"board_encoder.attention.{i}.qkv.weight"
+            for i in self.attention_after
+            if f"board_encoder.attention.{i}.qkv.weight" not in self.w
+        ]
+        if missing:
+            raise ValueError(
+                f"the bundle's arch says attention after blocks {self.attention_after} "
+                f"but these weights are absent: {missing}"
             )
 
     @classmethod
@@ -146,6 +200,56 @@ class CapaNet:
         # ReLU then crop, in that order, matching _branch's Sequential in the trunk.
         return _relu(out)[:, :BOARD, :BOARD]
 
+    def _attention(self, x: np.ndarray, block: int) -> np.ndarray:
+        """One SquareAttention layer: self-attention over the 64 squares. [C, 8, 8] in/out.
+
+        What it adds over the convolution branches is *content-dependent* routing. Every
+        branch mixes a fixed geometric set of squares -- the file branch mixes a column
+        whatever stands on it. Attention decides which squares talk to which from what is
+        standing on them, which the Chessception design structurally cannot express.
+
+        Three details are worth stating because each one is silent when wrong:
+
+        * The positional encoding enters the **attention branch only**. The residual path
+          is exactly the input, which is what makes the layer an identity at
+          initialisation. Adding it to `x` instead would change the trunk's output even
+          with the attention zeroed out.
+        * The encoding is **factorised** into 8 file vectors plus 8 rank vectors, added as
+          rank[r] + file[f]. Not 64 square vectors.
+        * `out` is zero-initialised in training, so a freshly-initialised layer
+          contributes nothing. In a trained checkpoint it does not, and a transcription
+          error here is invisible except through the golden vectors.
+        """
+        p = f"board_encoder.attention.{block}"
+        c = x.shape[0]
+        dim, heads = self.attn_dim, self.attn_heads
+        head_dim = dim // heads
+
+        # [8 ranks, 1, C] + [1, 8 files, C] -> [8, 8, C], then flatten to [64, C] in the
+        # same rank-major order as torch's flatten(2) on [C, 8, 8].
+        rank = self.w[f"{p}.positional.rank"][:, None, :]
+        file = self.w[f"{p}.positional.file"][None, :, :]
+        tokens = x.reshape(c, SQUARES).T + (rank + file).reshape(SQUARES, c)
+
+        normed = _layer_norm(tokens, self.w[f"{p}.norm.weight"], self.w[f"{p}.norm.bias"])
+        qkv = normed @ self.w[f"{p}.qkv.weight"].T + self.w[f"{p}.qkv.bias"]
+        q, k, v = (qkv[:, i * dim : (i + 1) * dim] for i in range(3))
+
+        # [64, dim] -> [heads, 64, head_dim]. torch views as [64, heads, head_dim] and
+        # transposes, so the head axis is the *slower* one within each row: head h owns
+        # columns [h*head_dim, (h+1)*head_dim). Splitting the other way silently mixes
+        # heads and still produces finite logits.
+        q, k, v = (t.reshape(SQUARES, heads, head_dim).transpose(1, 0, 2) for t in (q, k, v))
+
+        # scaled_dot_product_attention's default scale, no mask: every square sees every
+        # square, which is the point.
+        scores = q @ k.transpose(0, 2, 1) / np.sqrt(head_dim)
+        attended = _softmax(scores) @ v                        # [heads, 64, head_dim]
+        attended = attended.transpose(1, 0, 2).reshape(SQUARES, dim)
+
+        back = attended @ self.w[f"{p}.out.weight"].T + self.w[f"{p}.out.bias"]
+        return x + back.T.reshape(c, BOARD, BOARD)
+
     def squares(self, planes: np.ndarray) -> np.ndarray:
         """Trunk output: per-square features, [reduce_channels, 64]."""
         x = _relu(
@@ -160,6 +264,10 @@ class CapaNet:
             parts = [self._branch(x, block, i, s) for i, s in enumerate(self.shapes)]
             out = np.concatenate(parts, axis=0)
             x = out + x if self.residual and out.shape[0] == x.shape[0] else out
+            # `attention_after` is 1-indexed on blocks, matching the trunk's
+            # `enumerate(self.blocks, start=1)` and the ModuleDict keys.
+            if (block + 1) in self.attention_after:
+                x = self._attention(x, block + 1)
         x = _relu(
             _conv2d(
                 x,

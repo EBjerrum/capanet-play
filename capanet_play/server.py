@@ -54,7 +54,7 @@ class Game:
         self.player = player
         self.board = chess.Board()
         self.human_is_white = True
-        self.preset = PRESETS_BY_NAME["default"]
+        self.preset = PRESETS_BY_NAME["best"]
         self.last_ranking: list[tuple[chess.Move, float]] = []
         self.lock = threading.Lock()
 
@@ -227,8 +227,10 @@ def piece_svgs() -> dict[str, str]:
 
 
 def preset_payload() -> list[dict]:
+    # `knobs` is formatted here rather than in the page, so what the player reads about a
+    # preset is derived from the preset itself and cannot drift out of step with it.
     return [
-        {"name": p.name, "topK": p.top_k, "temperature": p.temperature, "blurb": p.blurb}
+        {"name": p.name, "label": p.label, "knobs": p.knobs(), "blurb": p.blurb}
         for p in PRESETS
     ]
 

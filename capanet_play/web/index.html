@@ -110,7 +110,7 @@
   label.preset { display: block; padding: 8px 10px; border: 1px solid var(--line);
                  border-radius: 6px; margin-bottom: 7px; cursor: pointer; }
   label.preset.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-  label.preset .nm { font-weight: 600; text-transform: capitalize; }
+  label.preset .nm { font-weight: 600; }
   label.preset .kn { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
   label.preset .bl { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
   label.preset input { margin-right: 7px; }
@@ -385,8 +385,8 @@ function renderPresets() {
     <label class="preset${p.name === (state && state.preset) ? " on" : ""}">
       <input type="radio" name="preset" value="${p.name}"
              ${p.name === (state && state.preset) ? "checked" : ""}>
-      <span class="nm">${p.name}</span>
-      <span class="kn">top-${p.topK}, T ${p.temperature}</span>
+      <span class="nm">${p.label}</span>
+      <span class="kn">${p.knobs}</span>
       <div class="bl">${p.blurb}</div>
     </label>`).join("");
   el.querySelectorAll("input").forEach((input) => {

@@ -190,6 +190,10 @@ jobs:
           |  | *(the Mac archives hold `CapaNet Play.app` to double-click, and a plain `capanet-play` for the terminal)* |
           | `capanet-play-linux-x86_64.tar.gz` | Linux |
 
+          **The first launch on a Mac can take up to a minute** while the system scans
+          the app -- measured at 39 seconds on Intel, instant on Apple Silicon. It is not
+          stuck. Later launches are immediate.
+
           **The binaries are unsigned**, so each system will warn you once:
 
           * **Windows**: SmartScreen says "unrecognised app" -> *More info* -> *Run anyway*.

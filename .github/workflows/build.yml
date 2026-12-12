@@ -118,12 +118,36 @@ jobs:
         run: |
           BIN="dist/CapaNet Play.app/Contents/MacOS/capanet-play"
           [ -x "$BIN" ] || { echo "no executable inside the .app"; exit 1; }
+
+          # Diagnostics first. The bare binary -- the SAME executable -- starts in about
+          # four seconds one step earlier, so if it fails here the interesting question
+          # is whether the bundle can execute at all, and that is cheaper to answer than
+          # to guess at. `--help` exits immediately and starts no server.
+          echo "--- bundle contents"
+          ls -la "dist/CapaNet Play.app/Contents/MacOS/"
+          echo "--- signature"
+          codesign -dv --verbose=2 "dist/CapaNet Play.app" 2>&1 | head -20 || true
+          echo "--- does it execute at all?"
+          "$BIN" --help > help.log 2>&1 && echo "--help exited 0" \
+            || echo "--help exited $? (this is the failure)"
+          head -20 help.log
+
+          echo "--- starting the server"
           "$BIN" --no-browser --port 0 > app.log 2>&1 &
-          for _ in $(seq 1 30); do grep -q "running at" app.log && break; sleep 1; done
+          PID=$!
+          for _ in $(seq 1 60); do
+            grep -q "running at" app.log && break
+            # Stop waiting the moment it dies, rather than burning the full minute and
+            # reporting a timeout for what was actually an immediate crash.
+            kill -0 "$PID" 2>/dev/null || { echo "process exited early"; break; }
+            sleep 1
+          done
+          echo "--- app.log"
           cat app.log
           grep -q "running at" app.log || { echo ".app did not start"; exit 1; }
+          kill "$PID" 2>/dev/null || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.artifact }}
           path: release/*
@@ -137,7 +161,7 @@ jobs:
       contents: write        # the only write scope this workflow needs, and only here
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: artifacts
           merge-multiple: true

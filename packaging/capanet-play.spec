@@ -18,6 +18,18 @@ from pathlib import Path
 
 # SPECPATH is injected by PyInstaller; the repository root is its parent.
 ROOT = Path(SPECPATH).parent  # noqa: F821
+ICONS = ROOT / "packaging" / "icons"
+
+# The icon is the only thing a cautious user sees before deciding whether to trust the
+# download, so it is worth the two files. Linux has no equivalent slot in the binary --
+# desktop environments read .desktop entries instead -- and PyInstaller ignores the
+# argument there, so None is correct rather than a gap.
+if sys.platform == "win32":
+    ICON = str(ICONS / "capanet.ico")
+elif sys.platform == "darwin":
+    ICON = str(ICONS / "capanet.icns")
+else:
+    ICON = None
 
 datas = [
     # The model bundle: weights plus meta.json, which carries the feature configuration
@@ -79,11 +91,36 @@ exe = EXE(  # noqa: F821
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon=ICON,
 )
 
 if sys.platform == "darwin":
-    # Unsigned .app bundles are refused by Gatekeeper with no obvious way round it, so
-    # the plain executable is the more useful artifact until there is a Developer ID to
-    # sign with. Left here as a marker of the decision rather than as dead config.
-    pass
+    # An .app as well as the bare binary, and both ship.
+    #
+    # The earlier note here said an unsigned .app was pointless because Gatekeeper
+    # refuses it. That is half right: Gatekeeper refuses an unsigned *anything*
+    # downloaded from the internet, bare binary included, and the escape hatch --
+    # right-click, Open, confirm once -- is the same for both. What the .app adds is that
+    # a Mac user recognises it: it has the knight icon in Finder, it opens with a
+    # double-click, and it does not drop them into Terminal. The bare binary stays in the
+    # archive for anyone who wants to run it from a shell or pass it flags.
+    #
+    # `console=True` above is kept. Inside an .app there is no terminal to write to, so
+    # stdout goes nowhere and the app relies on opening the browser by itself -- which it
+    # does. A startup failure is the case that would otherwise be silent, and
+    # `_report_fatal` in __main__.py puts that on screen with osascript instead.
+    app = BUNDLE(  # noqa: F821
+        exe,
+        name="CapaNet Play.app",
+        icon=str(ICONS / "capanet.icns"),
+        bundle_identifier="dk.capanet.play",
+        info_plist={
+            "CFBundleName": "CapaNet Play",
+            "CFBundleDisplayName": "CapaNet Play",
+            "CFBundleShortVersionString": "0.1.0",
+            # The app is a local web server with a UI in the browser; it has no Cocoa
+            # windows of its own, so it must not claim to be a document-based app.
+            "NSHighResolutionCapable": True,
+            "LSApplicationCategoryType": "public.app-category.board-games",
+        },
+    )

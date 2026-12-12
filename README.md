@@ -43,5 +43,14 @@ Three styles to play against:
 | **Careless** | Chooses loosely, including moves it isn't confident about. Noticeably weaker |
 
 
-It's around **1250** on its own internal rating test, so a club player will usually beat
-it. More specifically:
+It's around **1400** on its own internal rating ladder, so a club player will usually beat
+it. Two caveats on that number, because it is softer than it looks: the ladder plays
+strength-limited Stockfish, whose own rating scale is compressed at the bottom end, and the
+estimate still moves with the time control. Treat 1400 as an upper bound.
+
+The step up from the previous release is on firmer ground. Three training changes separate
+them, and the first -- learning from a full distribution over moves rather than from one
+best move -- was measured head to head at **+101 +- 11 Elo** over 1000 games. The two after
+it came in at +6 and +8, each inside its own error bar, so the honest summary is "clearly
+stronger than the last release, by about a hundred Elo give or take the two steps nobody
+can resolve".

@@ -10,7 +10,9 @@ name: build
 
 on:
   push:
-    branches: [main]
+    # This repository's default branch is `master`; `main` is listed too so the workflow
+    # survives a rename rather than going quietly dormant.
+    branches: [main, master]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -91,10 +93,28 @@ jobs:
           mkdir -p release
           if [ -f dist/capanet-play.exe ]; then
             7z a "release/${{ matrix.artifact }}.zip" ./dist/capanet-play.exe
+          elif [ -d "dist/CapaNet Play.app" ]; then
+            # Both: the .app is what a Mac user double-clicks, the bare binary is for
+            # anyone who wants a shell and flags. tar keeps the bundle's symlinks and
+            # executable bits, which a browser download of a loose file would not.
+            tar czf "release/${{ matrix.artifact }}.tar.gz" -C dist \
+              "CapaNet Play.app" capanet-play
           else
             tar czf "release/${{ matrix.artifact }}.tar.gz" -C dist capanet-play
           fi
           ls -la release
+
+      # The .app has its own entry point and its own copy of the data files, so a
+      # bundle that is subtly wrong would pass the test above and still fail in Finder.
+      - name: smoke test the .app bundle
+        if: runner.os == 'macOS'
+        run: |
+          BIN="dist/CapaNet Play.app/Contents/MacOS/capanet-play"
+          [ -x "$BIN" ] || { echo "no executable inside the .app"; exit 1; }
+          "$BIN" --no-browser --port 8124 > app.log 2>&1 &
+          for _ in $(seq 1 30); do grep -q "running at" app.log && break; sleep 1; done
+          cat app.log
+          grep -q "running at" app.log || { echo ".app did not start"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -136,14 +156,16 @@ jobs:
           | `capanet-play-windows-x86_64.zip` | Windows 10/11 |
           | `capanet-play-macos-arm64.tar.gz` | Mac with Apple Silicon (M1 and later) |
           | `capanet-play-macos-x86_64.tar.gz` | Intel Mac |
+          |  | *(the Mac archives hold `CapaNet Play.app` to double-click, and a plain `capanet-play` for the terminal)* |
           | `capanet-play-linux-x86_64.tar.gz` | Linux |
 
           **The binaries are unsigned**, so each system will warn you once:
 
           * **Windows**: SmartScreen says "unrecognised app" -> *More info* -> *Run anyway*.
-          * **macOS**: Gatekeeper refuses it outright. Either right-click the binary and
-            choose *Open*, or clear the quarantine flag:
-            `xattr -dr com.apple.quarantine capanet-play`
+          * **macOS**: Gatekeeper refuses it outright. Right-click *CapaNet Play.app*,
+            choose *Open*, and confirm once -- after that it opens normally. From a
+            terminal the equivalent is
+            `xattr -dr com.apple.quarantine "CapaNet Play.app"`
 
           Signing requires a paid certificate on both platforms; until then the warning is
           expected and the workaround above is the whole fix.

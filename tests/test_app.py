@@ -82,6 +82,31 @@ def test_loader_finds_the_mlp_whatever_the_dropout_setting_was(net):
                  if not k.startswith("gather_head.mlp.")}, net.meta)
 
 
+def test_report_fatal_writes_a_log_and_does_not_block_without_a_terminal(monkeypatch):
+    """The .app path: no tty, so no prompt, and the message must survive somewhere."""
+    import subprocess as sp
+
+    from capanet_play import __main__ as entry
+
+    calls = []
+    monkeypatch.setattr(entry.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(entry.sys.stderr, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(sp, "run", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(entry, "input", lambda *a: pytest.fail("must not block"),
+                        raising=False)
+
+    entry.report_fatal("it broke", "the long detail")
+    assert entry.LOG.read_text().startswith("it broke")
+
+
+def test_applescript_string_escapes_quotes_and_backslashes():
+    """A path with a quote in it must not end the AppleScript literal early."""
+    from capanet_play.__main__ import _applescript_string
+
+    assert _applescript_string('a "b" c') == '"a \\"b\\" c"'
+    assert _applescript_string("a\\b") == '"a\\\\b"'
+
+
 def test_golden_check_catches_a_drifted_featuriser(net, player):
     """If the move list disagrees, say so plainly rather than comparing logits."""
 

@@ -1,16 +1,17 @@
 name: build
 
 # A standalone executable must be built on the operating system it targets -- there is no
-# cross-compilation for PyInstaller. So the matrix *is* the shipping mechanism.
+# cross-compilation for PyInstaller, and none for Nuitka or py2exe either. So the matrix
+# *is* the cross-compiler: GitHub hosts Windows, macOS (both architectures) and Linux
+# runners, and each builds its own native binary.
 #
-# Linux is what ships first. The Windows job is here from the start rather than added
-# later, because the cost of discovering a platform assumption is far lower now, while
-# there are two dependencies and 700 lines, than after the app has grown. It is allowed
-# to fail without failing the run until it has been seen to pass once.
+# Tag a commit `v*` and this workflow publishes a GitHub Release with all four binaries
+# attached. That is the whole deployment story: commit, push, tag, done.
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -41,8 +42,20 @@ jobs:
           - os: windows-latest
             artifact: capanet-play-windows-x86_64
             experimental: true
+          # macos-14 is Apple Silicon, macos-13 is Intel. Two jobs rather than a
+          # universal2 binary: that would need universal wheels for numpy, and two
+          # downloads are cheaper than one fat one that is half dead weight for everybody.
+          - os: macos-14
+            artifact: capanet-play-macos-arm64
+            experimental: true
+          - os: macos-13
+            artifact: capanet-play-macos-x86_64
+            experimental: true
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.experimental }}
+    # Experimental platforms may fail a routine push without failing the run -- but NOT a
+    # tagged build. A release that quietly ships three of four binaries is worse than a
+    # release that fails loudly.
+    continue-on-error: ${{ matrix.experimental && !startsWith(github.ref, 'refs/tags/') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -69,8 +82,73 @@ jobs:
           grep -q "running at" out.log || { echo "executable did not start"; exit 1; }
           kill $PID 2>/dev/null || true
 
+      # Archive rather than upload the bare binary. A binary downloaded from a browser
+      # loses its executable bit on macOS and Linux, and "chmod +x" is exactly the kind of
+      # step that stops a colleague who just wants to play chess.
+      - name: archive
+        shell: bash
+        run: |
+          mkdir -p release
+          if [ -f dist/capanet-play.exe ]; then
+            7z a "release/${{ matrix.artifact }}.zip" ./dist/capanet-play.exe
+          else
+            tar czf "release/${{ matrix.artifact }}.tar.gz" -C dist capanet-play
+          fi
+          ls -la release
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/capanet-play*
+          path: release/*
           if-no-files-found: error
+
+  release:
+    needs: bundle
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # the only write scope this workflow needs, and only here
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # `needs: bundle` succeeds even when a matrix leg was skipped, so count the files
+      # instead of trusting it. Four platforms in, four archives out, or no release.
+      - name: every platform must be present
+        run: |
+          ls -la artifacts
+          n=$(find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' \) | wc -l)
+          [ "$n" -eq 4 ] || { echo "expected 4 archives, found $n"; exit 1; }
+
+      - name: publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Download the archive for your machine, unpack it, and run `capanet-play`.
+          It opens a browser tab and serves the board locally. No Python, no install.
+
+          | file | for |
+          |---|---|
+          | `capanet-play-windows-x86_64.zip` | Windows 10/11 |
+          | `capanet-play-macos-arm64.tar.gz` | Mac with Apple Silicon (M1 and later) |
+          | `capanet-play-macos-x86_64.tar.gz` | Intel Mac |
+          | `capanet-play-linux-x86_64.tar.gz` | Linux |
+
+          **The binaries are unsigned**, so each system will warn you once:
+
+          * **Windows**: SmartScreen says "unrecognised app" -> *More info* -> *Run anyway*.
+          * **macOS**: Gatekeeper refuses it outright. Either right-click the binary and
+            choose *Open*, or clear the quarantine flag:
+            `xattr -dr com.apple.quarantine capanet-play`
+
+          Signing requires a paid certificate on both platforms; until then the warning is
+          expected and the workaround above is the whole fix.
+          NOTES
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "CapaNet Play ${GITHUB_REF_NAME}" \
+            --notes-file notes.md \
+            artifacts/*

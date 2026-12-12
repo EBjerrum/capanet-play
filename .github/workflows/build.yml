@@ -21,8 +21,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -e ".[build]" pytest ruff
@@ -44,13 +44,20 @@ jobs:
           - os: windows-latest
             artifact: capanet-play-windows-x86_64
             experimental: true
-          # macos-14 is Apple Silicon, macos-13 is Intel. Two jobs rather than a
-          # universal2 binary: that would need universal wheels for numpy, and two
-          # downloads are cheaper than one fat one that is half dead weight for everybody.
-          - os: macos-14
+          # macOS 15 on both architectures. Two jobs rather than a universal2 binary:
+          # that would need universal wheels for numpy, and two downloads beat one fat
+          # one that is half dead weight for everybody.
+          #
+          # NOT macos-14 or macos-13, which the first run failed on: macos-14 was retired
+          # on 2 November 2026 ("the configuration macos-14-arm64-us-default is not
+          # supported") and macos-13 is closed down. NOT macos-26 either, though it is
+          # current: a binary is compatible *downwards*, so building on the oldest
+          # supported image gives the widest range of Macs it will run on, which matters
+          # more here than having the newest toolchain.
+          - os: macos-15
             artifact: capanet-play-macos-arm64
             experimental: true
-          - os: macos-13
+          - os: macos-15-intel
             artifact: capanet-play-macos-x86_64
             experimental: true
     runs-on: ${{ matrix.os }}
@@ -59,8 +66,8 @@ jobs:
     # release that fails loudly.
     continue-on-error: ${{ matrix.experimental && !startsWith(github.ref, 'refs/tags/') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -e ".[build]"
@@ -74,7 +81,7 @@ jobs:
         run: |
           BIN=dist/capanet-play
           [ -f "$BIN.exe" ] && BIN="$BIN.exe"
-          "$BIN" --no-browser --port 8123 > out.log 2>&1 &
+          "$BIN" --no-browser --port 0 > out.log 2>&1 &
           PID=$!
           for _ in $(seq 1 30); do
             grep -q "running at" out.log && break
@@ -111,7 +118,7 @@ jobs:
         run: |
           BIN="dist/CapaNet Play.app/Contents/MacOS/capanet-play"
           [ -x "$BIN" ] || { echo "no executable inside the .app"; exit 1; }
-          "$BIN" --no-browser --port 8124 > app.log 2>&1 &
+          "$BIN" --no-browser --port 0 > app.log 2>&1 &
           for _ in $(seq 1 30); do grep -q "running at" app.log && break; sleep 1; done
           cat app.log
           grep -q "running at" app.log || { echo ".app did not start"; exit 1; }
@@ -129,7 +136,7 @@ jobs:
     permissions:
       contents: write        # the only write scope this workflow needs, and only here
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: artifacts

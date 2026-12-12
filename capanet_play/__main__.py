@@ -101,8 +101,13 @@ def main(argv: list[str] | None = None) -> int:
         report_fatal("CapaNet could not start.", traceback.format_exc())
         return 2
 
-    print(f"CapaNet is running at {url}")
-    print("Close this window to stop.")
+    # flush=True, and it is not cosmetic. Python block-buffers stdout whenever it is not
+    # a terminal, so a redirected run -- `capanet-play > log`, a CI step, a wrapper
+    # script -- holds these lines in the buffer, and the process then serves forever and
+    # never flushes it. The user sees an empty log and concludes the app did not start,
+    # which is exactly what it looked like in CI.
+    print(f"CapaNet is running at {url}", flush=True)
+    print("Close this window to stop.", flush=True)
     if not args.no_browser:
         # After the server is listening, so the first request cannot lose the race.
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

@@ -48,9 +48,8 @@ it. Two caveats on that number, because it is softer than it looks: the ladder p
 strength-limited Stockfish, whose own rating scale is compressed at the bottom end, and the
 estimate still moves with the time control. Treat 1400 as an upper bound.
 
-The step up from the previous release is on firmer ground. Three training changes separate
-them, and the first -- learning from a full distribution over moves rather than from one
-best move -- was measured head to head at **+101 +- 11 Elo** over 1000 games. The two after
-it came in at +6 and +8, each inside its own error bar, so the honest summary is "clearly
-stronger than the last release, by about a hundred Elo give or take the two steps nobody
-can resolve".
+The step up from the previous release is on much firmer ground, because the two were
+played against each other directly: **+92 +- 7 Elo over 1000 games** (63.0% to 37.0%,
+thirteen standard errors). Three training changes separate them, the largest being that
+this model learns from a full distribution over every legal move rather than from a single
+best move.

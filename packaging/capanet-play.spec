@@ -40,7 +40,10 @@ datas = [
 ]
 
 a = Analysis(  # noqa: F821
-    [str(ROOT / "capanet_play" / "__main__.py")],
+    # packaging/entry.py, NOT capanet_play/__main__.py. The bootloader runs the entry
+    # script as a top-level module, so a file with relative imports fails immediately;
+    # entry.py imports the package properly instead. See its docstring.
+    [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas,

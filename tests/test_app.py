@@ -107,6 +107,50 @@ def test_applescript_string_escapes_quotes_and_backslashes():
     assert _applescript_string("a\\b") == '"a\\\\b"'
 
 
+def test_the_packaged_entry_point_starts_with_output_redirected(tmp_path):
+    """The two bugs that broke the first real CI run, in one test.
+
+    Neither was visible from `pytest` or from running the app in a terminal:
+
+    * `packaging/entry.py` is what PyInstaller freezes, and the bootloader runs it as a
+      top-level script. Pointing it at `capanet_play/__main__.py` instead made every
+      build die on `attempted relative import with no known parent package`.
+    * stdout is block-buffered when it is not a terminal, so with output redirected the
+      startup lines sat in the buffer while the server ran forever. The log stayed empty
+      and the app looked like it had failed to start.
+
+    Running the real entry script with stdout on a file reproduces both without building
+    anything, which is the difference between a minute and a CI round trip.
+    """
+    import subprocess
+    import sys
+    import time
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    log = tmp_path / "out.log"
+    with log.open("w") as fh:
+        proc = subprocess.Popen(
+            [sys.executable, str(root / "packaging" / "entry.py"),
+             "--no-browser", "--port", "0"],
+            stdout=fh, stderr=subprocess.STDOUT, cwd=root,
+        )
+    try:
+        for _ in range(200):
+            if "running at" in log.read_text():
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert "running at" in log.read_text(), (
+            f"entry point produced nothing in 20 s (exit={proc.poll()}):\n"
+            f"{log.read_text()}"
+        )
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
 def test_golden_check_catches_a_drifted_featuriser(net, player):
     """If the move list disagrees, say so plainly rather than comparing logits."""
 

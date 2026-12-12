@@ -42,17 +42,44 @@ def test_numpy_forward_matches_pytorch(net, player):
 
 def test_golden_check_catches_a_broken_forward_pass(net, player):
     """A guard that cannot fail is not a guard. Break the weights; it must notice."""
-    original = net.w["gather_head.mlp.5.bias"].copy()
+    # The final Linear's index moves with the checkpoint's dropout setting, so ask the
+    # net which layer that is instead of naming one.
+    key = f"gather_head.mlp.{net.mlp_layers[-1]}.bias"
+    original = net.w[key].copy()
     try:
-        net.w["gather_head.mlp.5.bias"] = original + 1.0
+        net.w[key] = original + 1.0
         # A constant shift on the final bias moves every logit equally, which leaves the
         # *ranking* untouched -- exactly the kind of error that would never show up in
         # play, and the check still has to see it.
         with pytest.raises(GoldenMismatch):
             verify_golden(net, player.features)
     finally:
-        net.w["gather_head.mlp.5.bias"] = original
+        net.w[key] = original
     assert verify_golden(net, player.features)["checked"] == 64
+
+
+def test_loader_finds_the_mlp_whatever_the_dropout_setting_was(net):
+    """The head's layer numbers move with `dropout`, and both schemes must load.
+
+    v8-scale was trained with dropout, so `nn.Sequential` gave its three Linear layers
+    indices 0/3/5; v12-continued set `dropout: 0.0`, the Dropout modules were not built,
+    and the same three layers became 0/2/4. Identical shapes, identical parameter count,
+    and the hardcoded loader rejected the new checkpoint outright. This pins the fix.
+    """
+    from capanet_play.net import CapaNet
+
+    assert net.mlp_layers == [0, 2, 4]
+
+    # The v8-scale numbering, rebuilt from this bundle's own tensors.
+    old_style = {k: v for k, v in net.w.items() if not k.startswith("gather_head.mlp.")}
+    for new, old in zip([0, 2, 4], [0, 3, 5], strict=True):
+        for part in ("weight", "bias"):
+            old_style[f"gather_head.mlp.{old}.{part}"] = net.w[f"gather_head.mlp.{new}.{part}"]
+    assert CapaNet(old_style, net.meta).mlp_layers == [0, 3, 5]
+
+    with pytest.raises(ValueError, match="gather_head.mlp"):
+        CapaNet({k: v for k, v in net.w.items()
+                 if not k.startswith("gather_head.mlp.")}, net.meta)
 
 
 def test_golden_check_catches_a_drifted_featuriser(net, player):

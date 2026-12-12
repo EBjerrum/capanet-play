@@ -130,6 +130,19 @@ class CapaNet:
         self.attention_after: list[int] = [int(i) for i in arch.get("attention_after", [])]
         self.attn_dim: int = int(arch.get("attn_dim", 64))
         self.attn_heads: int = int(arch.get("attn_heads", 4))
+        # The head MLP's Linear layers, READ OFF the weight file rather than hardcoded.
+        # `nn.Sequential` numbers every child, parameter-free ones included, so training
+        # with `dropout: 0.0` drops the `nn.Dropout` modules and shifts every later
+        # Linear down: v8-scale shipped 0/3/5 and v12-continued is 0/2/4, with identical
+        # shapes and an identical 1,168,002 parameters. Hardcoded positions meant a new
+        # checkpoint failed to load for a reason that had nothing to do with the model.
+        self.mlp_layers: list[int] = sorted(
+            int(k.split(".")[2])
+            for k in weights
+            if k.startswith("gather_head.mlp.") and k.endswith(".weight")
+        )
+        if not self.mlp_layers:
+            raise ValueError("bundle carries no gather_head.mlp.*.weight tensors")
         if arch["trunk"] != "chessception" or arch["head_type"] != "gather":
             raise ValueError(
                 f"this app implements the chessception/gather architecture; the bundle "
@@ -299,9 +312,14 @@ class CapaNet:
         scal = np.broadcast_to(scalars, (move_feats.shape[0], scalars.shape[0]))
         joint = np.concatenate([origin, target, context, move_feats, scal], axis=1)
 
-        h = _relu(joint @ self.w["gather_head.mlp.0.weight"].T + self.w["gather_head.mlp.0.bias"])
-        h = _relu(h @ self.w["gather_head.mlp.3.weight"].T + self.w["gather_head.mlp.3.bias"])
-        return (h @ self.w["gather_head.mlp.5.weight"].T + self.w["gather_head.mlp.5.bias"])[:, 0]
+        h = joint
+        last = len(self.mlp_layers) - 1
+        for i, idx in enumerate(self.mlp_layers):
+            h = h @ self.w[f"gather_head.mlp.{idx}.weight"].T
+            h = h + self.w[f"gather_head.mlp.{idx}.bias"]
+            if i < last:
+                h = _relu(h)
+        return h[:, 0]
 
 
 def bundle_dir() -> Path:
